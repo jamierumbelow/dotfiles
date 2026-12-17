@@ -8,6 +8,52 @@ with-secrets() {
     source <(op --account "$OP_ACCOUNT" run -- "$1")
 }
 
+# curl -i, with curl's timings added to the response headers; takes any curl arguments
+curltime() {
+    emulate -L zsh
+    setopt extended_glob
+
+    local phase timings_format=""
+    for phase in namelookup connect appconnect pretransfer redirect starttransfer total; do
+        timings_format+="X-Curl-Time-${(C)phase}: %{time_${phase}}\r\n"
+    done
+
+    local work_dir
+    work_dir=$(mktemp -d) || return 1
+
+    # Without this, Ctrl-C kills a curltime on the left of a pipe before it can clean up.
+    trap 'return 130' INT TERM HUP
+
+    local curl_status timings headers="" body_fd=""
+    {
+        # The timings exist only once the transfer ends, so the response is held until then.
+        # These options follow the caller's, so a -i, -I, -D or -w there cannot undo them.
+        timings=$(curl --silent --show-error "$@" \
+            --no-include \
+            --dump-header "$work_dir/headers" \
+            --output "$work_dir/body" \
+            --write-out "$timings_format")
+        curl_status=$?
+
+        [[ -s "$work_dir/headers" ]] && headers=$(<"$work_dir/headers")
+        [[ -e "$work_dir/body" ]] && exec {body_fd}<"$work_dir/body"
+    } always {
+        # The files go before anything is printed, because a reader that closes the pipe
+        # early (| head) kills this function mid-print. The open descriptor keeps the body.
+        rm -rf "$work_dir"
+    }
+
+    headers=${headers%%[[:space:]]##}
+    [[ -n "$headers" ]] && printf '%s\r\n' "$headers"
+    printf '%s\r\n\r\n' "${timings%%[[:space:]]##}"
+    if [[ -n "$body_fd" ]]; then
+        cat <&$body_fd
+        exec {body_fd}<&-
+    fi
+
+    return $curl_status
+}
+
 # natural language to zsh via claude
 xx() {
     if [[ -z "$1" ]]; then
